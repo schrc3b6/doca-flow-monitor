@@ -31,6 +31,7 @@
 #include <doca_flow.h>
 
 #include <flow_common.h>
+#include <flow_switch_common.h>
 
 
 DOCA_LOG_REGISTER(FLOW_DROP);
@@ -446,9 +447,8 @@ struct doca_dev *open_doca_dev_by_pci(const char* ifname)
 }
 
 
-doca_error_t flow_drop(int nb_queues)
+doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx)
 {
-	const int nb_ports = 1;
 	struct flow_resources resource = {0};
 	uint32_t nr_shared_resources[SHARED_RESOURCE_NUM_VALUES] = {0};
 	struct doca_flow_port *ports[nb_ports];
@@ -472,66 +472,77 @@ doca_error_t flow_drop(int nb_queues)
 
 	resource.mode = DOCA_FLOW_RESOURCE_MODE_PORT;
 	resource.nr_counters = nb_entries;
-//vnf,hws
-	result = init_doca_flow(nb_queues, "switch", &resource, nr_shared_resources);
+	result = init_doca_flow(nb_queues, "switch,hws", &resource, nr_shared_resources);
 	if (result != DOCA_SUCCESS) {
 		DOCA_LOG_ERR("Failed to init DOCA Flow: %s", doca_error_get_descr(result));
 		return result;
 	}
 
-
-  //struct doca_dev *dev1 = open_doca_dev_by_pci("0000:03:00.0");
-  //struct doca_dev *dev2 = open_doca_dev_by_pci("0000:03:00.1");
-  struct doca_dev *dev1 = open_doca_dev_by_pci("p0");
-  struct doca_dev *dev2 = open_doca_dev_by_pci("p1");
-
-  if (!dev1 || !dev2) {
-          DOCA_LOG_INFO("Device not found");
-          //return DOCA_ERROR_NOT_FOUND;
-  }
-  else {
-          DOCA_LOG_INFO("Devices found!");
-  }
-  dev_arr[0] = dev1;
-  dev_arr[1] = dev2;
-struct doca_devinfo_rep ** reps = NULL;
-uint32_t num_reps=0;
-struct doca_dev_rep* representor=NULL;
-
-result = doca_devinfo_rep_create_list(dev1, 0, &reps, &num_reps);
-	if (result != DOCA_SUCCESS) {
-		DOCA_LOG_ERR("Failed to get rep list: %s", doca_error_get_descr(result));
-		doca_flow_destroy();
-		return result;
-	}
-
-DOCA_LOG_INFO("NUMBER OF REPS: %d", num_reps);
-for (int i=0;i<num_reps;i++){
-
-	result = doca_devinfo_get_iface_name(reps[i], str, 512);
-	if (result != DOCA_SUCCESS ){
-		DOCA_LOG_ERR("Failed to get rep list: %s", doca_error_get_descr(result));
-	}
-	DOCA_LOG_INFO("interface %s",str);
-	
-}
-result = doca_dev_rep_open(reps[3], &representor);
-	if (result != DOCA_SUCCESS ){
-		DOCA_LOG_ERR("Failed open rep: %s", doca_error_get_descr(result));
-	}
-
-  dev_arr[1] = representor;
-
-
-	ARRAY_INIT(actions_mem_size, ACTIONS_MEM_SIZE(1024));
-  result =init_doca_flow_ports(2, ports, true, dev_arr, actions_mem_size, &resource);
-  return 0;
-
+	ARRAY_INIT(actions_mem_size, ACTIONS_MEM_SIZE(nb_entries));
+	result = init_doca_flow_switch_ports(ctx->devs_ctx.devs_manager,
+					     ctx->devs_ctx.nb_devs,
+					     ports,
+					     nb_ports,
+					     actions_mem_size,
+					     &resource);
 	if (result != DOCA_SUCCESS) {
 		DOCA_LOG_ERR("Failed to init DOCA ports: %s", doca_error_get_descr(result));
 		doca_flow_destroy();
 		return result;
 	}
+
+//   //struct doca_dev *dev1 = open_doca_dev_by_pci("0000:03:00.0");
+//   //struct doca_dev *dev2 = open_doca_dev_by_pci("0000:03:00.1");
+//   struct doca_dev *dev1 = open_doca_dev_by_pci("p0");
+//   struct doca_dev *dev2 = open_doca_dev_by_pci("p1");
+//
+//   if (!dev1 || !dev2) {
+//           DOCA_LOG_INFO("Device not found");
+//           //return DOCA_ERROR_NOT_FOUND;
+//   }
+//   else {
+//           DOCA_LOG_INFO("Devices found!");
+//   }
+//   dev_arr[0] = dev1;
+//   dev_arr[1] = dev2;
+// struct doca_devinfo_rep ** reps = NULL;
+// uint32_t num_reps=0;
+// struct doca_dev_rep* representor=NULL;
+//
+// result = doca_devinfo_rep_create_list(dev1, 0, &reps, &num_reps);
+// 	if (result != DOCA_SUCCESS) {
+// 		DOCA_LOG_ERR("Failed to get rep list: %s", doca_error_get_descr(result));
+// 		doca_flow_destroy();
+// 		return result;
+// 	}
+//
+// DOCA_LOG_INFO("NUMBER OF REPS: %d", num_reps);
+// for (int i=0;i<num_reps;i++){
+//
+// 	result = doca_devinfo_get_iface_name(reps[i], str, 512);
+// 	if (result != DOCA_SUCCESS ){
+// 		DOCA_LOG_ERR("Failed to get rep list: %s", doca_error_get_descr(result));
+// 	}
+// 	DOCA_LOG_INFO("interface %s",str);
+// 	
+// }
+// result = doca_dev_rep_open(reps[3], &representor);
+// 	if (result != DOCA_SUCCESS ){
+// 		DOCA_LOG_ERR("Failed open rep: %s", doca_error_get_descr(result));
+// 	}
+//
+//   dev_arr[1] = representor;
+//
+//
+// 	ARRAY_INIT(actions_mem_size, ACTIONS_MEM_SIZE(1024));
+//   result =init_doca_flow_ports(2, ports, true, dev_arr, actions_mem_size, &resource);
+//   return 0;
+//
+// 	if (result != DOCA_SUCCESS) {
+// 		DOCA_LOG_ERR("Failed to init DOCA ports: %s", doca_error_get_descr(result));
+// 		doca_flow_destroy();
+// 		return result;
+// 	}
 
 
 	// result = init_doca_flow_vnf_ports(nb_ports, ports, actions_mem_size, &resource);
@@ -541,10 +552,10 @@ result = doca_dev_rep_open(reps[3], &representor);
 	// 	return result;
 	// }
 
-	for (port_id = 0; port_id < nb_ports; port_id++) {
+	// for (port_id = 0; port_id < nb_ports; port_id++) {
 		memset(&status, 0, sizeof(status));
 
-		result = create_monitor_pipe(ports[port_id], &monitor_pipe);
+		result = create_monitor_pipe(doca_flow_port_switch_get(NULL), &monitor_pipe);
 		if (result != DOCA_SUCCESS) {
 			DOCA_LOG_ERR("Failed to add port forwarding pipe: %s", doca_error_get_descr(result));
 			stop_doca_flow_ports(nb_ports, ports);
@@ -552,7 +563,7 @@ result = doca_dev_rep_open(reps[3], &representor);
 			return result;
 		}
 
-		result = create_monitor_egress_pipe(ports[port_id], &egress_pipe);
+		result = create_monitor_egress_pipe(doca_flow_port_switch_get(NULL), &egress_pipe);
 		if (result != DOCA_SUCCESS) {
 			DOCA_LOG_ERR("Failed to add port forwarding pipe: %s", doca_error_get_descr(result));
 			stop_doca_flow_ports(nb_ports, ports);
@@ -592,7 +603,7 @@ result = doca_dev_rep_open(reps[3], &representor);
         return result;
       }
 
-		result = doca_flow_entries_process(ports[port_id], 0, DEFAULT_TIMEOUT_US, nb_entries);
+		result = doca_flow_entries_process(doca_flow_port_switch_get(NULL), 0, DEFAULT_TIMEOUT_US, nb_entries);
 		if (result != DOCA_SUCCESS) {
 			DOCA_LOG_ERR("Failed to process entries: %s", doca_error_get_descr(result));
 			stop_doca_flow_ports(nb_ports, ports);
@@ -606,12 +617,12 @@ result = doca_dev_rep_open(reps[3], &representor);
 			doca_flow_destroy();
 			return DOCA_ERROR_BAD_STATE;
 		}
-	}
+	// }
 
 	/* Setup statistics context and wait for packets */
-	struct drop_stats_context ctx = {.nb_ports = nb_ports, .entry = entry};
+	struct drop_stats_context stats_ctx = {.nb_ports = nb_ports, .entry = entry};
 
-	flow_wait_for_packets(20, print_drop_stats_wrapper, &ctx);
+	flow_wait_for_packets(20, print_drop_stats_wrapper, &stats_ctx);
 
 	result = stop_doca_flow_ports(nb_ports, ports);
 	doca_flow_destroy();
