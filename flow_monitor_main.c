@@ -52,7 +52,7 @@ int main(int argc, char **argv)
 	struct doca_log_backend *sdk_log;
 	int exit_status = EXIT_FAILURE;
 	struct application_dpdk_config dpdk_config = {
-		.port_config.nb_ports = 3,
+		.port_config.nb_ports = 2,
 		.port_config.nb_queues = 1,
 		.port_config.switch_mode = 1,
 	};
