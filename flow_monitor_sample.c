@@ -27,6 +27,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <doca_argp.h>
 #include <doca_log.h>
 #include <doca_flow.h>
 
@@ -36,14 +37,39 @@
 
 DOCA_LOG_REGISTER(FLOW_DROP);
 
+#define PIPE_ENTRY_LIST \
+    X(SYNs) \
+    X(SYN_ACKS) \
+    X(ACK) \
+    X(ACK_PUSH) \
+    X(ACK_RESET) \
+    X(RESET) \
+    X(ACK_FIN)
+
+// 2. Generate the enum automatically
+#define X(name) name,
 typedef enum {
-	SYNs = 0,
-	SYN_ACKS = 1,
-	HTTP_GETs = 2,
-	HTTP_REPLIES = 3,
-	OTHER = 4,
+    PIPE_ENTRY_LIST
+    PIPE_ENTRY_COUNT
 } pipe_entry_index;
-#define NUM_ENTRIES 4
+#undef X
+
+// 3. Generate the string array automatically
+#define X(name) #name,
+const char *pipe_entry_names[] = {
+    PIPE_ENTRY_LIST
+};
+#undef X
+#define NUM_ENTRIES 14
+#define NUM_PIPES 2
+
+static bool csv = 0;
+
+doca_error_t set_csv(void *param, void *config){
+	(void*) config;
+	csv = *(bool *)param;
+	return DOCA_SUCCESS;
+}
 
 /*
  * Create DOCA Flow pipe with match and fwd drop action. miss fwd to port forwarding pipe
@@ -53,7 +79,7 @@ typedef enum {
  * @pipe [out]: created pipe pointer
  * @return: DOCA_SUCCESS on success and DOCA_ERROR otherwise.
  */
-static doca_error_t create_monitor_pipe(struct doca_flow_port *port,
+static doca_error_t create_monitor_pipe(struct doca_flow_port *port, struct doca_flow_pipe* next_pipe,
 				     struct doca_flow_pipe **pipe)
 {
 	struct doca_flow_match match;
@@ -76,9 +102,9 @@ static doca_error_t create_monitor_pipe(struct doca_flow_port *port,
 	 * DOCA_FLOW_L3_TYPE_IP4 is a selector of underlying struct, pipe won't match on L3 header
 	 * type being IP4. This part is done on previous pipe, a classifier.
 	 */
-	// match.outer.l3_type = DOCA_FLOW_L3_TYPE_IP4;
+	match.outer.l3_type = DOCA_FLOW_L3_TYPE_IP4;
 	// match.outer.ip4.src_ip = 0xffffffff;
-	// match.outer.ip4.dst_ip = 0xffffffff;
+	match.outer.ip4.dst_ip = 0xffffffff;
 	// match.outer.ip4.total_len = 0xffff;
 	/*
 	 * DOCA_FLOW_L4_TYPE_EXT_TCP is a selector of underlying struct, pipe won't match on
@@ -153,9 +179,10 @@ static doca_error_t create_monitor_pipe(struct doca_flow_port *port,
 	fwd.type = DOCA_FLOW_FWD_PORT;
 	fwd.port_id = 1;
   //
-	// fwd_miss.type = DOCA_FLOW_FWD_DROP;
+	fwd_miss.type = DOCA_FLOW_FWD_PIPE;
+	fwd_miss.next_pipe = next_pipe;
 
-	result = doca_flow_pipe_create(pipe_cfg, &fwd, NULL, pipe);
+	result = doca_flow_pipe_create(pipe_cfg, &fwd, &fwd_miss, pipe);
 destroy_pipe_cfg:
 	doca_flow_pipe_cfg_destroy(pipe_cfg);
 	return result;
@@ -209,7 +236,7 @@ static doca_error_t create_monitor_egress_pipe(struct doca_flow_port *port,
 		return result;
 	}
 
-	result = set_flow_pipe_cfg(pipe_cfg, "MONITOR_PIPE", DOCA_FLOW_PIPE_BASIC, true);
+	result = set_flow_pipe_cfg(pipe_cfg, "MONITOR_PIPE", DOCA_FLOW_PIPE_BASIC, false);
 	if (result != DOCA_SUCCESS) {
 		DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg: %s", doca_error_get_descr(result));
 		goto destroy_pipe_cfg;
@@ -245,9 +272,13 @@ static doca_error_t create_monitor_egress_pipe(struct doca_flow_port *port,
 	fwd.type = DOCA_FLOW_FWD_PORT;
 	fwd.port_id = 0;
 
-	// fwd_miss.type = DOCA_FLOW_FWD_DROP;
+	fwd_miss.type = DOCA_FLOW_FWD_DROP;
+	//fwd.type = DOCA_FLOW_FWD_DROP;
+	
+	//fwd_miss.type = DOCA_FLOW_FWD_PORT;
+	//fwd_miss.port_id = 0;
 
-	result = doca_flow_pipe_create(pipe_cfg, &fwd, NULL, pipe);
+	result = doca_flow_pipe_create(pipe_cfg, &fwd, &fwd_miss, pipe);
 destroy_pipe_cfg:
 	doca_flow_pipe_cfg_destroy(pipe_cfg);
 	return result;
@@ -264,6 +295,7 @@ destroy_pipe_cfg:
 static doca_error_t add_monitor_pipe_entry(struct doca_flow_pipe *pipe,
 					struct entries_status *status,
           pipe_entry_index index,
+	  int ip_filter,
 					struct doca_flow_pipe_entry **entry)
 {
 	struct doca_flow_match match;
@@ -276,7 +308,9 @@ static doca_error_t add_monitor_pipe_entry(struct doca_flow_pipe *pipe,
 	memset(&monitor, 0, sizeof(monitor));
 
 	monitor.counter_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
-
+if(ip_filter){
+      match.outer.ip4.dst_ip = BE_IPV4_ADDR(10, 4, 0, 2);
+}
   
   switch (index) {
     case SYNs:
@@ -290,18 +324,24 @@ static doca_error_t add_monitor_pipe_entry(struct doca_flow_pipe *pipe,
       // match.outer.tcp.l4_port.src_port = DOCA_HTOBE16(80);
       match.outer.tcp.flags = 0x12;
       break;
-    case HTTP_GETs:
+    case ACK:
       // match.outer.ip4.dst_ip = BE_IPV4_ADDR(10, 4, 0, 2);
       // match.outer.tcp.l4_port.dst_port = DOCA_HTOBE16(80);
-      match.outer.tcp.flags = 0x18;
+      match.outer.tcp.flags = 0x10;
       break;
-    case HTTP_REPLIES:
+    case ACK_PUSH:
       // match.outer.ip4.src_ip = BE_IPV4_ADDR(10, 4, 0, 2);
       // match.outer.tcp.l4_port.src_port = DOCA_HTOBE16(80);
       match.outer.tcp.flags = 0x18;
       // match.outer.ip4.total_len = DOCA_HTOBE16(366);
       break;
-    case OTHER:
+    case ACK_RESET:
+      match.outer.tcp.flags = 0x14;
+      break;
+    case RESET:
+      match.outer.tcp.flags = 0x04;
+      break;
+    case ACK_FIN:
     default:
       // match.outer.ip4.src_ip = BE_IPV4_ADDR(10, 4, 0, 2);
       // match.outer.tcp.l4_port.src_port = DOCA_HTOBE16(80);
@@ -333,61 +373,48 @@ struct drop_stats_context {
 	struct doca_flow_pipe_entry *(*entry)[NUM_ENTRIES];
 };
 
+static void print_single_stat(struct doca_flow_pipe_entry* entry, int port_id, int match){
+
+	doca_error_t result;
+	struct doca_flow_resource_query query_stats;
+		result = doca_flow_resource_query_entry(entry, &query_stats);
+		if (result != DOCA_SUCCESS) {
+			DOCA_LOG_ERR("Failed to query entry: %s", doca_error_get_descr(result));
+			return;
+		}
+if (csv) {
+
+		DOCA_LOG_INFO("%d;%s;%ld;%ld", port_id,pipe_entry_names[match],query_stats.counter.total_bytes,query_stats.counter.total_pkts);
+} else {
+		DOCA_LOG_INFO("Port %d:", port_id);
+		DOCA_LOG_INFO("%s pipe:",pipe_entry_names[match]);
+		DOCA_LOG_INFO("\tTotal bytes: %ld", query_stats.counter.total_bytes);
+		DOCA_LOG_INFO("\tTotal packets: %ld", query_stats.counter.total_pkts);
+		DOCA_LOG_INFO("--------------");
+}
+		return;
+}
+
 /*
  * Print drop pipe statistics
  *
  * @nb_ports [in]: number of ports
  * @entry [in]: array of flow entries
  */
-static void print_drop_stats(int nb_ports, struct doca_flow_pipe_entry *entry[][NUM_ENTRIES])
+static void print_drop_stats(int nb_ports, struct doca_flow_pipe_entry *entry[][NUM_ENTRIES/NUM_PIPES])
 {
-	doca_error_t result;
-	struct doca_flow_resource_query query_stats;
 	int port_id;
 
+	if(!csv)
 	DOCA_LOG_INFO("===================================================");
 	for (port_id = 0; port_id < nb_ports; port_id++) {
-		result = doca_flow_resource_query_entry(entry[port_id][SYNs], &query_stats);
-		if (result != DOCA_SUCCESS) {
-			DOCA_LOG_ERR("Failed to query entry: %s", doca_error_get_descr(result));
-			return;
-		}
-		DOCA_LOG_INFO("Port %d:", port_id);
-		DOCA_LOG_INFO("SYN pipe:");
-		DOCA_LOG_INFO("\tTotal bytes: %ld", query_stats.counter.total_bytes);
-		DOCA_LOG_INFO("\tTotal packets: %ld", query_stats.counter.total_pkts);
-		DOCA_LOG_INFO("--------------");
 
-		result = doca_flow_resource_query_entry(entry[port_id][SYN_ACKS], &query_stats);
-		if (result != DOCA_SUCCESS) {
-			DOCA_LOG_ERR("Failed to query entry: %s", doca_error_get_descr(result));
-			return;
+		for (int match = 0; match < PIPE_ENTRY_COUNT; match++){
+			print_single_stat(entry[port_id][match],port_id, match);
 		}
-		DOCA_LOG_INFO("SYN_ACKS pipe:");
-		DOCA_LOG_INFO("\tTotal bytes: %ld", query_stats.counter.total_bytes);
-		DOCA_LOG_INFO("\tTotal packets: %ld", query_stats.counter.total_pkts);
-		DOCA_LOG_INFO("--------------");
-
-		result = doca_flow_resource_query_entry(entry[port_id][HTTP_GETs], &query_stats);
-		if (result != DOCA_SUCCESS) {
-			DOCA_LOG_ERR("Failed to query entry: %s", doca_error_get_descr(result));
-			return;
-		}
-		DOCA_LOG_INFO("HTTP_GETs pipe:");
-		DOCA_LOG_INFO("\tTotal bytes: %ld", query_stats.counter.total_bytes);
-		DOCA_LOG_INFO("\tTotal packets: %ld", query_stats.counter.total_pkts);
-		DOCA_LOG_INFO("--------------");
-
-		result = doca_flow_resource_query_entry(entry[port_id][HTTP_REPLIES], &query_stats);
-		if (result != DOCA_SUCCESS) {
-			DOCA_LOG_ERR("Failed to query entry: %s", doca_error_get_descr(result));
-			return;
-		}
-		DOCA_LOG_INFO("Port forwarding pipe:");
-		DOCA_LOG_INFO("\tTotal bytes: %ld", query_stats.counter.total_bytes);
-		DOCA_LOG_INFO("\tTotal packets: %ld", query_stats.counter.total_pkts);
-		DOCA_LOG_INFO("===================================================");
 	}
+	if(!csv)
+	DOCA_LOG_INFO("===================================================");
 }
 
 /*
@@ -447,6 +474,7 @@ struct doca_dev *open_doca_dev_by_pci(const char* ifname)
 }
 
 
+
 doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx)
 {
 	struct flow_resources resource = {0};
@@ -465,10 +493,13 @@ doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx)
 	 * - 1 entry for port forwarding pipe
 	 */
 	const int nb_entries = NUM_ENTRIES;
-	struct doca_flow_pipe_entry *entry[nb_ports][nb_entries];
+	struct doca_flow_pipe_entry *entry[NUM_PIPES][nb_entries/NUM_PIPES];
 	struct entries_status status;
 	doca_error_t result;
-	int port_id;
+	int port_id=0;
+
+
+
 
 	resource.mode = DOCA_FLOW_RESOURCE_MODE_PORT;
 	resource.nr_counters = nb_entries;
@@ -519,11 +550,11 @@ doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx)
 // DOCA_LOG_INFO("NUMBER OF REPS: %d", num_reps);
 // for (int i=0;i<num_reps;i++){
 //
-// 	result = doca_devinfo_get_iface_name(reps[i], str, 512);
-// 	if (result != DOCA_SUCCESS ){
-// 		DOCA_LOG_ERR("Failed to get rep list: %s", doca_error_get_descr(result));
-// 	}
-// 	DOCA_LOG_INFO("interface %s",str);
+ 	result = doca_devinfo_get_iface_name(doca_dev_as_devinfo(ctx->devs_ctx.devs_manager[0].doca_dev), str, 512);
+ 	if (result != DOCA_SUCCESS ){
+ 		DOCA_LOG_ERR("Failed to get rep list: %s", doca_error_get_descr(result));
+ 	}
+ 	DOCA_LOG_INFO("interface %s reps: %d",str,ctx->devs_ctx.devs_manager[0].nb_reps);
 // 	
 // }
 // result = doca_dev_rep_open(reps[3], &representor);
@@ -555,7 +586,8 @@ doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx)
 	// for (port_id = 0; port_id < nb_ports; port_id++) {
 		memset(&status, 0, sizeof(status));
 
-		result = create_monitor_pipe(doca_flow_port_switch_get(NULL), &monitor_pipe);
+struct doca_flow_port *p0 =doca_flow_port_switch_get(NULL);
+		result = create_monitor_egress_pipe(p0, &egress_pipe);
 		if (result != DOCA_SUCCESS) {
 			DOCA_LOG_ERR("Failed to add port forwarding pipe: %s", doca_error_get_descr(result));
 			stop_doca_flow_ports(nb_ports, ports);
@@ -563,7 +595,7 @@ doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx)
 			return result;
 		}
 
-		result = create_monitor_egress_pipe(doca_flow_port_switch_get(NULL), &egress_pipe);
+		result = create_monitor_pipe(p0, egress_pipe , &monitor_pipe);
 		if (result != DOCA_SUCCESS) {
 			DOCA_LOG_ERR("Failed to add port forwarding pipe: %s", doca_error_get_descr(result));
 			stop_doca_flow_ports(nb_ports, ports);
@@ -571,60 +603,74 @@ doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx)
 			return result;
 		}
 
-		result = add_monitor_pipe_entry(monitor_pipe, &status, SYNs, &entry[port_id][SYNs]);
-      if (result != DOCA_SUCCESS) {
-        DOCA_LOG_ERR("Failed to add port forwarding entry: %s", doca_error_get_descr(result));
-        stop_doca_flow_ports(nb_ports, ports);
-        doca_flow_destroy();
-        return result;
-      }
+	for(int i=0;i<PIPE_ENTRY_COUNT;i++){
+		result = add_monitor_pipe_entry(monitor_pipe, &status, i, 1, &entry[0][i]);
+	      if (result != DOCA_SUCCESS) {
+		DOCA_LOG_ERR("Failed to add port forwarding entry: %s", doca_error_get_descr(result));
+		stop_doca_flow_ports(nb_ports, ports);
+		doca_flow_destroy();
+		return result;
+	      }
 
-		result = add_monitor_pipe_entry(monitor_pipe, &status, HTTP_GETs, &entry[port_id][HTTP_GETs]);
-      if (result != DOCA_SUCCESS) {
-        DOCA_LOG_ERR("Failed to add port forwarding entry: %s", doca_error_get_descr(result));
-        stop_doca_flow_ports(nb_ports, ports);
-        doca_flow_destroy();
-        return result;
-      }
+		result = add_monitor_pipe_entry(egress_pipe, &status, i,0, &entry[1][i]);
+	      if (result != DOCA_SUCCESS) {
+		DOCA_LOG_ERR("Failed to add port forwarding entry: %s", doca_error_get_descr(result));
+		stop_doca_flow_ports(nb_ports, ports);
+		doca_flow_destroy();
+		return result;
+	      }
+	}
 
-		result = add_monitor_pipe_entry(egress_pipe, &status, SYN_ACKS, &entry[port_id][SYN_ACKS]);
-      if (result != DOCA_SUCCESS) {
-        DOCA_LOG_ERR("Failed to add port forwarding entry: %s", doca_error_get_descr(result));
-        stop_doca_flow_ports(nb_ports, ports);
-        doca_flow_destroy();
-        return result;
-      }
+//		result = add_monitor_pipe_entry(monitor_pipe, &status, HTTP_GETs, &entry[port_id][HTTP_GETs]);
+//      if (result != DOCA_SUCCESS) {
+//        DOCA_LOG_ERR("Failed to add port forwarding entry: %s", doca_error_get_descr(result));
+//        stop_doca_flow_ports(nb_ports, ports);
+//        doca_flow_destroy();
+//        return result;
+//      }
+//
+//		result = add_monitor_pipe_entry(egress_pipe, &status, SYN_ACKS, &entry[port_id][SYN_ACKS]);
+//      if (result != DOCA_SUCCESS) {
+//        DOCA_LOG_ERR("Failed to add port forwarding entry: %s", doca_error_get_descr(result));
+//        stop_doca_flow_ports(nb_ports, ports);
+//        doca_flow_destroy();
+//        return result;
+//      }
+//
+//	result = add_monitor_pipe_entry(egress_pipe, &status, HTTP_REPLIES, &entry[port_id][HTTP_REPLIES]);
+//      if (result != DOCA_SUCCESS) {
+//        DOCA_LOG_ERR("Failed to add port forwarding entry: %s", doca_error_get_descr(result));
+//        stop_doca_flow_ports(nb_ports, ports);
+//        doca_flow_destroy();
+//        return result;
+//      }
 
-		result = add_monitor_pipe_entry(egress_pipe, &status, HTTP_REPLIES, &entry[port_id][HTTP_REPLIES]);
-      if (result != DOCA_SUCCESS) {
-        DOCA_LOG_ERR("Failed to add port forwarding entry: %s", doca_error_get_descr(result));
-        stop_doca_flow_ports(nb_ports, ports);
-        doca_flow_destroy();
-        return result;
-      }
+	result = doca_flow_entries_process(doca_flow_port_switch_get(NULL), 0, DEFAULT_TIMEOUT_US, nb_entries);
+	if (result != DOCA_SUCCESS) {
+		DOCA_LOG_ERR("Failed to process entries: %s", doca_error_get_descr(result));
+		stop_doca_flow_ports(nb_ports, ports);
+		doca_flow_destroy();
+		return result;
+	}
 
-		result = doca_flow_entries_process(doca_flow_port_switch_get(NULL), 0, DEFAULT_TIMEOUT_US, nb_entries);
-		if (result != DOCA_SUCCESS) {
-			DOCA_LOG_ERR("Failed to process entries: %s", doca_error_get_descr(result));
-			stop_doca_flow_ports(nb_ports, ports);
-			doca_flow_destroy();
-			return result;
-		}
-
-		if (status.nb_processed != nb_entries || status.failure) {
-			DOCA_LOG_ERR("Failed to process entries");
-			stop_doca_flow_ports(nb_ports, ports);
-			doca_flow_destroy();
-			return DOCA_ERROR_BAD_STATE;
-		}
+	if (status.nb_processed != nb_entries || status.failure) {
+		DOCA_LOG_ERR("Failed to process entries");
+		stop_doca_flow_ports(nb_ports, ports);
+		doca_flow_destroy();
+		return DOCA_ERROR_BAD_STATE;
+	}
 	// }
 
 	/* Setup statistics context and wait for packets */
-	struct drop_stats_context stats_ctx = {.nb_ports = nb_ports, .entry = entry};
+	struct drop_stats_context stats_ctx = {.nb_ports = NUM_PIPES , .entry = entry};
+
 
 	flow_wait_for_packets(20, print_drop_stats_wrapper, &stats_ctx);
 
 	result = stop_doca_flow_ports(nb_ports, ports);
+	if (result != DOCA_SUCCESS) {
+		DOCA_LOG_ERR("Failed stop: %s", doca_error_get_descr(result));
+	}
 	doca_flow_destroy();
 	return result;
 }

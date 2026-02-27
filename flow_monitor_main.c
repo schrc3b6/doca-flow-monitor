@@ -39,6 +39,9 @@ DOCA_LOG_REGISTER(FLOW_COUNTER::MAIN);
 /* Sample's Logic */
 doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx);
 
+
+static doca_error_t set_csv(void *param, void *config);
+
 /*
  * Sample main function
  *
@@ -78,6 +81,27 @@ int main(int argc, char **argv)
 		DOCA_LOG_ERR("Failed to init ARGP resources: %s", doca_error_get_descr(result));
 		goto sample_exit;
 	}
+
+	struct doca_argp_param *stats_interval_param;
+
+	result = doca_argp_param_create(&stats_interval_param);
+	if (result != DOCA_SUCCESS) {
+		 DOCA_LOG_ERR("Failed to create ARGP param: %s", doca_error_get_descr(result));
+		 return result;
+	}
+	doca_argp_param_set_short_name(stats_interval_param, "s");
+	doca_argp_param_set_long_name(stats_interval_param, "csv");
+	doca_argp_param_set_description(stats_interval_param,
+	       "Print statistics as csv");
+	doca_argp_param_set_callback(stats_interval_param, set_csv);
+	doca_argp_param_set_type(stats_interval_param, DOCA_ARGP_TYPE_BOOLEAN);
+	result = doca_argp_register_param(stats_interval_param);
+	if (result != DOCA_SUCCESS) {
+		 DOCA_LOG_ERR("Failed to register stats_interval argument: %s", doca_error_get_descr(result));
+		 return result;
+	}
+
+
 	result = register_doca_flow_switch_params();
 	if (result != DOCA_SUCCESS) {
 		DOCA_LOG_ERR("Failed to register flow param: %s", doca_error_get_descr(result));
