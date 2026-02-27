@@ -24,6 +24,7 @@
  */
 
 #include "doca_bitfield.h"
+#include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -64,6 +65,13 @@ const char *pipe_entry_names[] = {
 #define NUM_PIPES 2
 
 static bool csv = 0;
+static int time_measurement = 0;
+
+doca_error_t set_time(void *param, void *config){
+	(void*) config;
+	time_measurement = *(int *)param;
+	return DOCA_SUCCESS;
+}
 
 doca_error_t set_csv(void *param, void *config){
 	(void*) config;
@@ -665,7 +673,11 @@ struct doca_flow_port *p0 =doca_flow_port_switch_get(NULL);
 	struct drop_stats_context stats_ctx = {.nb_ports = NUM_PIPES , .entry = entry};
 
 
-	flow_wait_for_packets(20, print_drop_stats_wrapper, &stats_ctx);
+  if(time_measurement == 0){
+    DOCA_LOG_INFO("No time to wait set, waiting for 20 seconds by default");
+    time_measurement = 20;
+  }
+	flow_wait_for_packets(time_measurement, print_drop_stats_wrapper, &stats_ctx);
 
 	result = stop_doca_flow_ports(nb_ports, ports);
 	if (result != DOCA_SUCCESS) {

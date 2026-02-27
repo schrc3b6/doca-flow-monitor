@@ -41,6 +41,7 @@ doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx)
 
 
 static doca_error_t set_csv(void *param, void *config);
+static doca_error_t set_time(void *param, void *config);
 
 /*
  * Sample main function
@@ -82,22 +83,42 @@ int main(int argc, char **argv)
 		goto sample_exit;
 	}
 
-	struct doca_argp_param *stats_interval_param;
+	struct doca_argp_param *time_param;
 
-	result = doca_argp_param_create(&stats_interval_param);
+	result = doca_argp_param_create(&time_param);
 	if (result != DOCA_SUCCESS) {
 		 DOCA_LOG_ERR("Failed to create ARGP param: %s", doca_error_get_descr(result));
 		 return result;
 	}
-	doca_argp_param_set_short_name(stats_interval_param, "s");
-	doca_argp_param_set_long_name(stats_interval_param, "csv");
-	doca_argp_param_set_description(stats_interval_param,
-	       "Print statistics as csv");
-	doca_argp_param_set_callback(stats_interval_param, set_csv);
-	doca_argp_param_set_type(stats_interval_param, DOCA_ARGP_TYPE_BOOLEAN);
-	result = doca_argp_register_param(stats_interval_param);
+	doca_argp_param_set_short_name(time_param, "t");
+	doca_argp_param_set_long_name(time_param, "time");
+	doca_argp_param_set_description(time_param,
+	       "time to wait for packets");
+	doca_argp_param_set_callback(time_param, set_time);
+	doca_argp_param_set_type(time_param, DOCA_ARGP_TYPE_INT);
+	result = doca_argp_register_param(time_param);
 	if (result != DOCA_SUCCESS) {
-		 DOCA_LOG_ERR("Failed to register stats_interval argument: %s", doca_error_get_descr(result));
+		 DOCA_LOG_ERR("Failed to register time argument: %s", doca_error_get_descr(result));
+		 return result;
+	}
+
+
+	struct doca_argp_param *stats_csv_param;
+
+	result = doca_argp_param_create(&stats_csv_param);
+	if (result != DOCA_SUCCESS) {
+		 DOCA_LOG_ERR("Failed to create ARGP param: %s", doca_error_get_descr(result));
+		 return result;
+	}
+	doca_argp_param_set_short_name(stats_csv_param, "s");
+	doca_argp_param_set_long_name(stats_csv_param, "csv");
+	doca_argp_param_set_description(stats_csv_param,
+	       "Print statistics as csv");
+	doca_argp_param_set_callback(stats_csv_param, set_csv);
+	doca_argp_param_set_type(stats_csv_param, DOCA_ARGP_TYPE_BOOLEAN);
+	result = doca_argp_register_param(stats_csv_param);
+	if (result != DOCA_SUCCESS) {
+		 DOCA_LOG_ERR("Failed to register csv argument: %s", doca_error_get_descr(result));
 		 return result;
 	}
 
