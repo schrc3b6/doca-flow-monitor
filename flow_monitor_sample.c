@@ -381,6 +381,18 @@ struct drop_stats_context {
 	struct doca_flow_pipe_entry *(*entry)[NUM_ENTRIES];
 };
 
+static int add_single_stat_to_string(struct doca_flow_pipe_entry* entry, int port_id, int match, char* str, int free_size){
+	doca_error_t result;
+	struct doca_flow_resource_query query_stats;
+	result = doca_flow_resource_query_entry(entry, &query_stats);
+	if (result != DOCA_SUCCESS) {
+		DOCA_LOG_ERR("Failed to query entry: %s", doca_error_get_descr(result));
+		return -1;
+	}
+	return snprintf(str,free_size,"%ld;%ld;",query_stats.counter.total_bytes,query_stats.counter.total_pkts);
+
+}
+
 static void print_single_stat(struct doca_flow_pipe_entry* entry, int port_id, int match){
 
 	doca_error_t result;
@@ -403,6 +415,24 @@ if (csv) {
 		return;
 }
 
+static void print_csv_header(int nb_ports, struct doca_flow_pipe_entry *entry[][NUM_ENTRIES/NUM_PIPES]){
+
+	int port_id;
+	char str[1024]= {};
+	int pos=0; int ret=0;
+	for (port_id = 0; port_id < nb_ports; port_id++) {
+		for (int match = 0; match < PIPE_ENTRY_COUNT; match++){
+			ret=snprintf(str+pos,1024-pos,"%d-%s-bytes;%d-%s-packets;",port_id,pipe_entry_names[match],port_id,pipe_entry_names[match]);
+			if(ret<1){
+				DOCA_LOG_INFO("COULDN'T PRINT CSV HEADER");
+				return;
+			}
+			pos+=ret;
+		}
+	}
+	DOCA_LOG_INFO("%s",str);
+}
+
 /*
  * Print drop pipe statistics
  *
@@ -412,17 +442,33 @@ if (csv) {
 static void print_drop_stats(int nb_ports, struct doca_flow_pipe_entry *entry[][NUM_ENTRIES/NUM_PIPES])
 {
 	int port_id;
+	char str[1024]= {};
+	int pos=0; int ret=0;
 
 	if(!csv)
 	DOCA_LOG_INFO("===================================================");
 	for (port_id = 0; port_id < nb_ports; port_id++) {
 
 		for (int match = 0; match < PIPE_ENTRY_COUNT; match++){
-			print_single_stat(entry[port_id][match],port_id, match);
+			if(csv){
+				ret=add_single_stat_to_string(entry[port_id][match],port_id, match, str+pos, 1024-pos);
+				if(ret<1){
+					DOCA_LOG_INFO("COULDN'T PRINT PIPE STATS");
+					return;
+				}
+				pos+=ret;
+			}
+			else
+			{
+				print_single_stat(entry[port_id][match],port_id, match);
+			}
 		}
 	}
-	if(!csv)
+	if(!csv){
 	DOCA_LOG_INFO("===================================================");
+	}else{
+		DOCA_LOG_INFO("%s",str);
+	}
 }
 
 /*
@@ -677,7 +723,15 @@ struct doca_flow_port *p0 =doca_flow_port_switch_get(NULL);
     DOCA_LOG_INFO("No time to wait set, waiting for 20 seconds by default");
     time_measurement = 20;
   }
+  if(csv){
+	DOCA_LOG_INFO("STARTCSV");
+	print_csv_header(NUM_PIPES, entry);
+  }
+	
 	flow_wait_for_packets(time_measurement, print_drop_stats_wrapper, &stats_ctx);
+
+  if(csv)
+	DOCA_LOG_INFO("ENDCSV");
 
 	result = stop_doca_flow_ports(nb_ports, ports);
 	if (result != DOCA_SUCCESS) {
