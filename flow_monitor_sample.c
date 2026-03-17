@@ -47,7 +47,8 @@ DOCA_LOG_REGISTER(FLOW_DROP);
   X(ACK_PUSH)                                                                  \
   X(ACK_RESET)                                                                 \
   X(RESET)                                                                     \
-  X(ACK_FIN)
+  X(ACK_FIN)                                                                   \
+ X(UNSPECIFIED)
 
 // 2. Generate the enum automatically
 #define X(name) name,
@@ -58,22 +59,115 @@ typedef enum { PIPE_ENTRY_LIST PIPE_ENTRY_COUNT } pipe_entry_index;
 #define X(name) #name,
 const char *pipe_entry_names[] = {PIPE_ENTRY_LIST};
 #undef X
-#define NUM_ENTRIES 14
+//#define NUM_ENTRIES 14
 #define NUM_PIPES 2
 
 static bool csv = 0;
 static int time_measurement = 0;
 
 doca_error_t set_time(void *param, void *config) {
-  (void *)config;
+  (void)config;
   time_measurement = *(int *)param;
   return DOCA_SUCCESS;
 }
 
 doca_error_t set_csv(void *param, void *config) {
-  (void *)config;
+  (void)config;
   csv = *(bool *)param;
   return DOCA_SUCCESS;
+}
+
+static doca_error_t create_root_pipe(struct doca_flow_port *port,
+                                     struct doca_flow_pipe *next_pipe,
+                                     struct doca_flow_pipe *next_miss_pipe,
+                                     struct doca_flow_pipe **pipe) {
+  struct doca_flow_match match;
+  struct doca_flow_actions actions, *actions_arr[NB_ACTIONS_ARR];
+  struct doca_flow_monitor monitor;
+  struct doca_flow_fwd fwd;
+  struct doca_flow_fwd fwd_miss;
+  struct doca_flow_pipe_cfg *pipe_cfg;
+  doca_error_t result;
+  const char *label = "Matches IPv4 TCP packets with changeable source and "
+                      "destination IP addresses and ports";
+
+  memset(&match, 0, sizeof(match));
+  memset(&actions, 0, sizeof(actions));
+  memset(&monitor, 0, sizeof(monitor));
+  memset(&fwd, 0, sizeof(fwd));
+  memset(&fwd_miss, 0, sizeof(fwd_miss));
+  /*
+   * DOCA_FLOW_L3_TYPE_IP4 is a selector of underlying struct, pipe won't match
+   * on L3 header type being IP4. This part is done on previous pipe, a
+   * classifier.
+   */
+  match.outer.l3_type = DOCA_FLOW_L3_TYPE_IP4;
+  match.outer.ip4.dst_ip = 0xffffffff;
+
+  actions_arr[0] = &actions;
+
+  monitor.counter_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
+
+  result = doca_flow_pipe_cfg_create(&pipe_cfg, port);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to create doca_flow_pipe_cfg: %s",
+                 doca_error_get_descr(result));
+    return result;
+  }
+
+  result =
+      set_flow_pipe_cfg(pipe_cfg, "ROOT Pipe", DOCA_FLOW_PIPE_BASIC, true);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg: %s",
+                 doca_error_get_descr(result));
+    goto destroy_pipe_cfg;
+  }
+
+  result =
+      doca_flow_pipe_cfg_set_domain(pipe_cfg, DOCA_FLOW_PIPE_DOMAIN_DEFAULT);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg domain: %s",
+                 doca_error_get_descr(result));
+    goto destroy_pipe_cfg;
+  }
+
+  result = doca_flow_pipe_cfg_set_label(pipe_cfg, label);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg label: %s",
+                 doca_error_get_descr(result));
+    goto destroy_pipe_cfg;
+  }
+  result = doca_flow_pipe_cfg_set_match(pipe_cfg, &match, NULL);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg match: %s",
+                 doca_error_get_descr(result));
+    goto destroy_pipe_cfg;
+  }
+  // result = doca_flow_pipe_cfg_set_actions(pipe_cfg, actions_arr, NULL, NULL,
+  //                                         NB_ACTIONS_ARR);
+  // if (result != DOCA_SUCCESS) {
+  //   DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg actions: %s",
+  //                doca_error_get_descr(result));
+  //   goto destroy_pipe_cfg;
+  // }
+  // result = doca_flow_pipe_cfg_set_monitor(pipe_cfg, &monitor);
+  // if (result != DOCA_SUCCESS) {
+  //   DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg monitor: %s",
+  //                doca_error_get_descr(result));
+  //   goto destroy_pipe_cfg;
+  // }
+  fwd.type = DOCA_FLOW_FWD_PIPE;
+  fwd_miss.next_pipe = next_pipe;
+
+  fwd_miss.type = DOCA_FLOW_FWD_PIPE;
+  fwd_miss.next_pipe = next_miss_pipe;
+  // fwd.type = DOCA_FLOW_FWD_DROP;
+  // fwd_miss.type = DOCA_FLOW_FWD_DROP;
+
+  result = doca_flow_pipe_create(pipe_cfg, &fwd, &fwd_miss, pipe);
+destroy_pipe_cfg:
+  doca_flow_pipe_cfg_destroy(pipe_cfg);
+  return result;
 }
 
 /*
@@ -95,9 +189,7 @@ static doca_error_t create_monitor_pipe(struct doca_flow_port *port,
   struct doca_flow_fwd fwd;
   struct doca_flow_fwd fwd_miss;
   struct doca_flow_pipe_cfg *pipe_cfg;
-  struct doca_flow_target *kernel_target;
   doca_error_t result;
-  uint16_t rss_queues[1];
   const char *label = "Matches IPv4 TCP packets with changeable source and "
                       "destination IP addresses and ports";
 
@@ -111,19 +203,15 @@ static doca_error_t create_monitor_pipe(struct doca_flow_port *port,
    * on L3 header type being IP4. This part is done on previous pipe, a
    * classifier.
    */
-  match.outer.l3_type = DOCA_FLOW_L3_TYPE_IP4;
-  // match.outer.ip4.src_ip = 0xffffffff;
-  match.outer.ip4.dst_ip = 0xffffffff;
+  // match.outer.l3_type = DOCA_FLOW_L3_TYPE_IP4;
   // match.outer.ip4.total_len = 0xffff;
+
   /*
    * DOCA_FLOW_L4_TYPE_EXT_TCP is a selector of underlying struct, pipe won't
    * match on L4 header type being TCP. This part is done on previous pipe, a
    * classifier.
    */
   match.outer.l4_type_ext = DOCA_FLOW_L4_TYPE_EXT_TCP;
-  // match.outer.tcp.l4_port.src_port = 0xffff;
-  // match.outer.tcp.l4_port.dst_port = 0xffff;
-  // match.outer.tcp.ack_num = 0xffffffff;
   match.outer.tcp.flags = 0xff;
 
   monitor.counter_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
@@ -138,7 +226,7 @@ static doca_error_t create_monitor_pipe(struct doca_flow_port *port,
   }
 
   result =
-      set_flow_pipe_cfg(pipe_cfg, "MONITOR_PIPE", DOCA_FLOW_PIPE_BASIC, true);
+      set_flow_pipe_cfg(pipe_cfg, "MONITOR_PIPE", DOCA_FLOW_PIPE_BASIC, false);
   if (result != DOCA_SUCCESS) {
     DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg: %s",
                  doca_error_get_descr(result));
@@ -178,27 +266,8 @@ static doca_error_t create_monitor_pipe(struct doca_flow_port *port,
                  doca_error_get_descr(result));
     goto destroy_pipe_cfg;
   }
-  // result = doca_flow_get_target(DOCA_FLOW_TARGET_KERNEL, &kernel_target);
-  // if (result != DOCA_SUCCESS) {
-  // 	DOCA_LOG_ERR("Failed to get kernel target: %s",
-  // doca_error_get_descr(result)); 	goto destroy_pipe_cfg;
-  // }
-
-  /* RSS queue - send matched traffic to queue 0 */
-  // rss_queues[0] = 0;
-  // fwd.type = DOCA_FLOW_FWD_RSS;
-  // fwd.rss_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
-  // fwd.rss.queues_array = rss_queues;
-  // fwd.rss.inner_flags = DOCA_FLOW_RSS_IPV4 | DOCA_FLOW_RSS_TCP;
-  // fwd.rss.nr_queues = 1;
-
-  //// fwd.type = DOCA_FLOW_FWD_NONE;
-  //// fwd.type = DOCA_FLOW_FWD_TARGET;
-  //// fwd.target = kernel_target;
-  //
   fwd.type = DOCA_FLOW_FWD_PORT;
   fwd.port_id = 1;
-  //
   fwd_miss.type = DOCA_FLOW_FWD_PIPE;
   fwd_miss.next_pipe = next_pipe;
 
@@ -208,7 +277,79 @@ destroy_pipe_cfg:
   return result;
 }
 
+/*
+ * Create DOCA Flow pipe with match and fwd drop action. miss fwd to port
+ * forwarding pipe
+ *
+ * @port [in]: port of the pipe
+ * @port_fwd_pipe [in]: pipe to forward the traffic that didn't hit the pipe
+ * rules
+ * @pipe [out]: created pipe pointer
+ * @return: DOCA_SUCCESS on success and DOCA_ERROR otherwise.
+ */
+static doca_error_t create_fallback_pipe(struct doca_flow_port *port,
+                                         int fwd_port,
+                                         enum doca_flow_pipe_domain domain,
+                                         struct doca_flow_pipe **pipe) {
+  struct doca_flow_match match;
+  // struct doca_flow_actions actions, *actions_arr[NB_ACTIONS_ARR];
+  struct doca_flow_monitor monitor;
+  struct doca_flow_fwd fwd;
+  struct doca_flow_fwd fwd_miss;
+  struct doca_flow_pipe_cfg *pipe_cfg;
+  doca_error_t result;
+  const char *label = "Fallback PIPE";
+
+  memset(&match, 0, sizeof(match));
+  // memset(&actions, 0, sizeof(actions));
+  memset(&monitor, 0, sizeof(monitor));
+  memset(&fwd, 0, sizeof(fwd));
+  memset(&fwd_miss, 0, sizeof(fwd_miss));
+
+  // actions_arr[0] = &actions;
+
+  result = doca_flow_pipe_cfg_create(&pipe_cfg, port);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to create doca_flow_pipe_cfg: %s",
+                 doca_error_get_descr(result));
+    return result;
+  }
+
+  result =
+      set_flow_pipe_cfg(pipe_cfg, "FALLBACK PIPE", DOCA_FLOW_PIPE_BASIC, false);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg: %s",
+                 doca_error_get_descr(result));
+    goto destroy_pipe_cfg;
+  }
+
+  result =
+      doca_flow_pipe_cfg_set_domain(pipe_cfg, domain);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg domain: %s",
+                 doca_error_get_descr(result));
+    goto destroy_pipe_cfg;
+  }
+
+  result = doca_flow_pipe_cfg_set_label(pipe_cfg, label);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg label: %s",
+                 doca_error_get_descr(result));
+    goto destroy_pipe_cfg;
+  }
+
+  fwd.type = DOCA_FLOW_FWD_PORT;
+  fwd.port_id = fwd_port;
+  fwd_miss.type = DOCA_FLOW_FWD_DROP;
+
+  result = doca_flow_pipe_create(pipe_cfg, &fwd, &fwd_miss, pipe);
+destroy_pipe_cfg:
+  doca_flow_pipe_cfg_destroy(pipe_cfg);
+  return result;
+}
+
 static doca_error_t create_monitor_egress_pipe(struct doca_flow_port *port,
+                                               struct doca_flow_pipe *next_pipe,
                                                struct doca_flow_pipe **pipe) {
   struct doca_flow_match match;
   struct doca_flow_actions actions, *actions_arr[NB_ACTIONS_ARR];
@@ -216,9 +357,7 @@ static doca_error_t create_monitor_egress_pipe(struct doca_flow_port *port,
   struct doca_flow_fwd fwd;
   struct doca_flow_fwd fwd_miss;
   struct doca_flow_pipe_cfg *pipe_cfg;
-  struct doca_flow_target *kernel_target;
   doca_error_t result;
-  uint16_t rss_queues[1];
   const char *label = "Matches IPv4 TCP packets with changeable source and "
                       "destination IP addresses and ports";
 
@@ -303,7 +442,8 @@ static doca_error_t create_monitor_egress_pipe(struct doca_flow_port *port,
   fwd.type = DOCA_FLOW_FWD_PORT;
   fwd.port_id = 0;
 
-  fwd_miss.type = DOCA_FLOW_FWD_DROP;
+  fwd_miss.type = DOCA_FLOW_FWD_PIPE;
+  fwd_miss.next_pipe = next_pipe;
   // fwd.type = DOCA_FLOW_FWD_DROP;
 
   // fwd_miss.type = DOCA_FLOW_FWD_PORT;
@@ -315,6 +455,63 @@ destroy_pipe_cfg:
   return result;
 }
 
+static doca_error_t add_root_pipe_entry(struct doca_flow_pipe *pipe,
+                                        struct entries_status *status,
+                                        struct doca_flow_pipe_entry **entry) {
+  struct doca_flow_match match;
+  struct doca_flow_actions actions;
+  struct doca_flow_monitor monitor;
+  doca_error_t result;
+
+  memset(&match, 0, sizeof(match));
+  memset(&actions, 0, sizeof(actions));
+  memset(&monitor, 0, sizeof(monitor));
+
+  match.outer.ip4.dst_ip = BE_IPV4_ADDR(10, 4, 0, 2);
+
+  // monitor.counter_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
+
+  // result = doca_flow_pipe_add_entry(0, pipe, &match, 0, NULL, NULL, NULL, 0,
+  //                                   status, entry);
+  // result = doca_flow_pipe_add_entry(0, pipe, &match, 0, &actions, &monitor,
+  //                                   NULL, 0, status, entry);
+  result = doca_flow_pipe_add_entry(0, pipe, &match, 0, &actions, NULL, NULL, 0, status, entry);
+  if (result != DOCA_SUCCESS)
+    return result;
+
+  return DOCA_SUCCESS;
+}
+
+/*
+ * Add DOCA Flow pipe entry to the drop pipe with example 5 tuple to match
+ *
+ * @pipe [in]: pipe of the entry
+ * @status [in]: user context for adding entry
+ * @entry [out]: created entry pointer
+ * @return: DOCA_SUCCESS on success and DOCA_ERROR otherwise.
+ */
+static doca_error_t
+add_fallback_pipe_entry(struct doca_flow_pipe *pipe,
+                       struct entries_status *status, 
+                       struct doca_flow_pipe_entry **entry) {
+  struct doca_flow_match match;
+  struct doca_flow_actions actions;
+  struct doca_flow_monitor monitor;
+  doca_error_t result;
+
+  memset(&match, 0, sizeof(match));
+  memset(&actions, 0, sizeof(actions));
+  memset(&monitor, 0, sizeof(monitor));
+
+  monitor.counter_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
+
+  result = doca_flow_pipe_add_entry(0, pipe, NULL, 0, NULL, &monitor,
+                                    NULL, 0, status, entry);
+  if (result != DOCA_SUCCESS)
+    return result;
+
+  return DOCA_SUCCESS;
+}
 /*
  * Add DOCA Flow pipe entry to the drop pipe with example 5 tuple to match
  *
@@ -337,9 +534,6 @@ add_monitor_pipe_entry(struct doca_flow_pipe *pipe,
   memset(&monitor, 0, sizeof(monitor));
 
   monitor.counter_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
-  if (ip_filter) {
-    match.outer.ip4.dst_ip = BE_IPV4_ADDR(10, 4, 0, 2);
-  }
 
   switch (index) {
   case SYNs:
@@ -398,7 +592,7 @@ add_monitor_pipe_entry(struct doca_flow_pipe *pipe,
 /* Context structure for statistics printing */
 struct drop_stats_context {
   int nb_ports;
-  struct doca_flow_pipe_entry *(*entry)[NUM_ENTRIES];
+  struct doca_flow_pipe_entry *(*entry)[PIPE_ENTRY_COUNT];
 };
 
 static int add_single_stat_to_string(struct doca_flow_pipe_entry *entry,
@@ -442,7 +636,7 @@ static void print_single_stat(struct doca_flow_pipe_entry *entry, int port_id,
 
 static void print_csv_header(
     int nb_ports,
-    struct doca_flow_pipe_entry *entry[][NUM_ENTRIES / NUM_PIPES]) {
+    struct doca_flow_pipe_entry *entry[][PIPE_ENTRY_COUNT]) {
 
   int port_id;
   char str[1024] = {};
@@ -471,7 +665,7 @@ static void print_csv_header(
  */
 static void print_drop_stats(
     int nb_ports,
-    struct doca_flow_pipe_entry *entry[][NUM_ENTRIES / NUM_PIPES]) {
+    struct doca_flow_pipe_entry *entry[][PIPE_ENTRY_COUNT]) {
   int port_id;
   char str[1024] = {};
   int pos = 0;
@@ -562,11 +756,12 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
   struct flow_resources resource = {0};
   uint32_t nr_shared_resources[SHARED_RESOURCE_NUM_VALUES] = {0};
   struct doca_flow_port *ports[nb_ports];
-  struct doca_dev *dev_arr[nb_ports];
   uint32_t actions_mem_size[nb_ports];
   struct doca_flow_pipe *monitor_pipe;
   struct doca_flow_pipe *egress_pipe;
-  uint32_t action_mem[2] = {0};
+  struct doca_flow_pipe *egress_pipe_fallback;
+  struct doca_flow_pipe *ingress_pipe_fallback;
+  struct doca_flow_pipe *root_pipe;
   char str[512] = {};
   /*
    * Total numbe of entries - 3.
@@ -574,11 +769,11 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
    * - 1 entry for drop pipe
    * - 1 entry for port forwarding pipe
    */
-  const int nb_entries = NUM_ENTRIES;
-  struct doca_flow_pipe_entry *entry[NUM_PIPES][nb_entries / NUM_PIPES];
+  const int nb_entries = PIPE_ENTRY_COUNT*NUM_PIPES;
+  struct doca_flow_pipe_entry *entry[NUM_PIPES][PIPE_ENTRY_COUNT];
+  struct doca_flow_pipe_entry *root_pipe_entry;
   struct entries_status status;
   doca_error_t result;
-  int port_id = 0;
 
   resource.mode = DOCA_FLOW_RESOURCE_MODE_PORT;
   resource.nr_counters = nb_entries;
@@ -599,71 +794,19 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
     return result;
   }
 
-  //   //struct doca_dev *dev1 = open_doca_dev_by_pci("0000:03:00.0");
-  //   //struct doca_dev *dev2 = open_doca_dev_by_pci("0000:03:00.1");
-  //   struct doca_dev *dev1 = open_doca_dev_by_pci("p0");
-  //   struct doca_dev *dev2 = open_doca_dev_by_pci("p1");
-  //
-  //   if (!dev1 || !dev2) {
-  //           DOCA_LOG_INFO("Device not found");
-  //           //return DOCA_ERROR_NOT_FOUND;
-  //   }
-  //   else {
-  //           DOCA_LOG_INFO("Devices found!");
-  //   }
-  //   dev_arr[0] = dev1;
-  //   dev_arr[1] = dev2;
-  // struct doca_devinfo_rep ** reps = NULL;
-  // uint32_t num_reps=0;
-  // struct doca_dev_rep* representor=NULL;
-  //
-  // result = doca_devinfo_rep_create_list(dev1, 0, &reps, &num_reps);
-  // 	if (result != DOCA_SUCCESS) {
-  // 		DOCA_LOG_ERR("Failed to get rep list: %s",
-  // doca_error_get_descr(result)); 		doca_flow_destroy(); 		return result;
-  // 	}
-  //
-  // DOCA_LOG_INFO("NUMBER OF REPS: %d", num_reps);
-  // for (int i=0;i<num_reps;i++){
-  //
   result = doca_devinfo_get_iface_name(
       doca_dev_as_devinfo(ctx->devs_ctx.devs_manager[0].doca_dev), str, 512);
+
   if (result != DOCA_SUCCESS) {
     DOCA_LOG_ERR("Failed to get rep list: %s", doca_error_get_descr(result));
   }
   DOCA_LOG_INFO("interface %s reps: %d", str,
                 ctx->devs_ctx.devs_manager[0].nb_reps);
-  //
-  // }
-  // result = doca_dev_rep_open(reps[3], &representor);
-  // 	if (result != DOCA_SUCCESS ){
-  // 		DOCA_LOG_ERR("Failed open rep: %s",
-  // doca_error_get_descr(result));
-  // 	}
-  //
-  //   dev_arr[1] = representor;
-  //
-  //
-  // 	ARRAY_INIT(actions_mem_size, ACTIONS_MEM_SIZE(1024));
-  //   result =init_doca_flow_ports(2, ports, true, dev_arr, actions_mem_size,
-  //   &resource); return 0;
-  //
-  // 	if (result != DOCA_SUCCESS) {
-  // 		DOCA_LOG_ERR("Failed to init DOCA ports: %s",
-  // doca_error_get_descr(result)); 		doca_flow_destroy(); 		return result;
-  // 	}
 
-  // result = init_doca_flow_vnf_ports(nb_ports, ports, actions_mem_size,
-  // &resource); if (result != DOCA_SUCCESS) { 	DOCA_LOG_ERR("Failed to init DOCA
-  // ports: %s", doca_error_get_descr(result)); 	doca_flow_destroy(); 	return
-  // result;
-  // }
-
-  // for (port_id = 0; port_id < nb_ports; port_id++) {
   memset(&status, 0, sizeof(status));
 
   struct doca_flow_port *p0 = doca_flow_port_switch_get(NULL);
-  result = create_monitor_egress_pipe(p0, &egress_pipe);
+  result = create_fallback_pipe(p0, 0, DOCA_FLOW_PIPE_DOMAIN_EGRESS ,&egress_pipe_fallback);
   if (result != DOCA_SUCCESS) {
     DOCA_LOG_ERR("Failed to add port forwarding pipe: %s",
                  doca_error_get_descr(result));
@@ -672,7 +815,7 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
     return result;
   }
 
-  result = create_monitor_pipe(p0, egress_pipe, &monitor_pipe);
+  result = add_fallback_pipe_entry(egress_pipe_fallback,&status,&entry[0][PIPE_ENTRY_COUNT-1]);
   if (result != DOCA_SUCCESS) {
     DOCA_LOG_ERR("Failed to add port forwarding pipe: %s",
                  doca_error_get_descr(result));
@@ -681,7 +824,64 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
     return result;
   }
 
-  for (int i = 0; i < PIPE_ENTRY_COUNT; i++) {
+  result = create_fallback_pipe(p0, 1, DOCA_FLOW_PIPE_DOMAIN_DEFAULT ,&ingress_pipe_fallback);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to add port forwarding pipe: %s",
+                 doca_error_get_descr(result));
+    stop_doca_flow_ports(nb_ports, ports);
+    doca_flow_destroy();
+    return result;
+  }
+
+  result = add_fallback_pipe_entry(ingress_pipe_fallback,&status,&entry[1][PIPE_ENTRY_COUNT-1]);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to add port forwarding pipe: %s",
+                 doca_error_get_descr(result));
+    stop_doca_flow_ports(nb_ports, ports);
+    doca_flow_destroy();
+    return result;
+  }
+
+  result = create_monitor_egress_pipe(p0, egress_pipe_fallback, &egress_pipe);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to add port forwarding pipe: %s",
+                 doca_error_get_descr(result));
+    stop_doca_flow_ports(nb_ports, ports);
+    doca_flow_destroy();
+    return result;
+  }
+
+  result = create_monitor_pipe(p0, ingress_pipe_fallback, &monitor_pipe);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to add port forwarding pipe: %s",
+                 doca_error_get_descr(result));
+    stop_doca_flow_ports(nb_ports, ports);
+    doca_flow_destroy();
+    return result;
+  }
+
+  result = create_root_pipe(p0, monitor_pipe, egress_pipe, &root_pipe);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to add port forwarding pipe: %s",
+                 doca_error_get_descr(result));
+    stop_doca_flow_ports(nb_ports, ports);
+    doca_flow_destroy();
+    return result;
+  }
+
+  DOCA_LOG_INFO("added root pipe");
+
+  result = add_root_pipe_entry(root_pipe, &status, &root_pipe_entry);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to add root pipe entry: %s",
+                 doca_error_get_descr(result));
+    stop_doca_flow_ports(nb_ports, ports);
+    doca_flow_destroy();
+    return result;
+  }
+  DOCA_LOG_INFO("added root entry");
+
+  for (int i = 0; i < PIPE_ENTRY_COUNT-1; i++) {
     result = add_monitor_pipe_entry(monitor_pipe, &status, i, 1, &entry[0][i]);
     if (result != DOCA_SUCCESS) {
       DOCA_LOG_ERR("Failed to add port forwarding entry: %s",
@@ -690,6 +890,7 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
       doca_flow_destroy();
       return result;
     }
+    DOCA_LOG_INFO("added monitor entry");
 
     result = add_monitor_pipe_entry(egress_pipe, &status, i, 0, &entry[1][i]);
     if (result != DOCA_SUCCESS) {
@@ -699,31 +900,8 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
       doca_flow_destroy();
       return result;
     }
+    DOCA_LOG_INFO("added monitor entry");
   }
-
-  //		result = add_monitor_pipe_entry(monitor_pipe, &status,
-  //HTTP_GETs, &entry[port_id][HTTP_GETs]);
-  //      if (result != DOCA_SUCCESS) {
-  //        DOCA_LOG_ERR("Failed to add port forwarding entry: %s",
-  //        doca_error_get_descr(result)); stop_doca_flow_ports(nb_ports,
-  //        ports); doca_flow_destroy(); return result;
-  //      }
-  //
-  //		result = add_monitor_pipe_entry(egress_pipe, &status, SYN_ACKS,
-  //&entry[port_id][SYN_ACKS]);
-  //      if (result != DOCA_SUCCESS) {
-  //        DOCA_LOG_ERR("Failed to add port forwarding entry: %s",
-  //        doca_error_get_descr(result)); stop_doca_flow_ports(nb_ports,
-  //        ports); doca_flow_destroy(); return result;
-  //      }
-  //
-  //	result = add_monitor_pipe_entry(egress_pipe, &status, HTTP_REPLIES,
-  //&entry[port_id][HTTP_REPLIES]);
-  //      if (result != DOCA_SUCCESS) {
-  //        DOCA_LOG_ERR("Failed to add port forwarding entry: %s",
-  //        doca_error_get_descr(result)); stop_doca_flow_ports(nb_ports,
-  //        ports); doca_flow_destroy(); return result;
-  //      }
 
   result = doca_flow_entries_process(doca_flow_port_switch_get(NULL), 0,
                                      DEFAULT_TIMEOUT_US, nb_entries);
@@ -735,7 +913,7 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
   }
 
   if (status.nb_processed != nb_entries || status.failure) {
-    DOCA_LOG_ERR("Failed to process entries");
+    DOCA_LOG_ERR("Failed to process entries: %d expected %d", status.nb_processed, nb_entries);
     stop_doca_flow_ports(nb_ports, ports);
     doca_flow_destroy();
     return DOCA_ERROR_BAD_STATE;
