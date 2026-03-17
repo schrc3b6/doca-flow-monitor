@@ -1,25 +1,28 @@
 /*
- * Copyright (c) 2022-2025 NVIDIA CORPORATION AND AFFILIATES.  All rights reserved.
+ * Copyright (c) 2022-2025 NVIDIA CORPORATION AND AFFILIATES.  All rights
+ * reserved.
  *
- * Redistribution and use in source and binary forms, with or without modification, are permitted
- * provided that the following conditions are met:
- *     * Redistributions of source code must retain the above copyright notice, this list of
- *       conditions and the following disclaimer.
- *     * Redistributions in binary form must reproduce the above copyright notice, this list of
- *       conditions and the following disclaimer in the documentation and/or other materials
- *       provided with the distribution.
- *     * Neither the name of the NVIDIA CORPORATION nor the names of its contributors may be used
- *       to endorse or promote products derived from this software without specific prior written
- *       permission.
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *     * Redistributions of source code must retain the above copyright notice,
+ * this list of conditions and the following disclaimer.
+ *     * Redistributions in binary form must reproduce the above copyright
+ * notice, this list of conditions and the following disclaimer in the
+ * documentation and/or other materials provided with the distribution.
+ *     * Neither the name of the NVIDIA CORPORATION nor the names of its
+ * contributors may be used to endorse or promote products derived from this
+ * software without specific prior written permission.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
- * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
- * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL NVIDIA CORPORATION BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
- * BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
- * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
- * STRICT LIABILITY, OR TOR (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL NVIDIA CORPORATION BE LIABLE FOR ANY
+ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TOR
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *
  */
 
@@ -37,8 +40,8 @@
 DOCA_LOG_REGISTER(FLOW_COUNTER::MAIN);
 
 /* Sample's Logic */
-doca_error_t flow_drop(int nb_queues, int nb_ports, struct flow_switch_ctx *ctx);
-
+doca_error_t flow_drop(int nb_queues, int nb_ports,
+                       struct flow_switch_ctx *ctx);
 
 static doca_error_t set_csv(void *param, void *config);
 static doca_error_t set_time(void *param, void *config);
@@ -50,134 +53,140 @@ static doca_error_t set_time(void *param, void *config);
  * @argv [in]: array of command line arguments
  * @return: EXIT_SUCCESS on success and EXIT_FAILURE otherwise
  */
-int main(int argc, char **argv)
-{
-	doca_error_t result;
-	struct doca_log_backend *sdk_log;
-	int exit_status = EXIT_FAILURE;
-	struct application_dpdk_config dpdk_config = {
-		.port_config.nb_ports = 2,
-		.port_config.nb_queues = 1,
-		.port_config.switch_mode = 1,
-	};
-	struct flow_switch_ctx ctx = {0};
+int main(int argc, char **argv) {
+  doca_error_t result;
+  struct doca_log_backend *sdk_log;
+  int exit_status = EXIT_FAILURE;
+  struct application_dpdk_config dpdk_config = {
+      .port_config.nb_ports = 2,
+      .port_config.nb_queues = 1,
+      .port_config.switch_mode = 1,
+  };
+  struct flow_switch_ctx ctx = {0};
 
-	/* Register a logger backend */
-	result = doca_log_backend_create_standard();
-	if (result != DOCA_SUCCESS)
-		goto sample_exit;
+  /* Register a logger backend */
+  result = doca_log_backend_create_standard();
+  if (result != DOCA_SUCCESS)
+    goto sample_exit;
 
-	/* Register a logger backend for internal SDK errors and warnings */
-	result = doca_log_backend_create_with_file_sdk(stderr, &sdk_log);
-	if (result != DOCA_SUCCESS)
-		goto sample_exit;
-	result = doca_log_backend_set_sdk_level(sdk_log, DOCA_LOG_LEVEL_WARNING);
-	if (result != DOCA_SUCCESS)
-		goto sample_exit;
+  /* Register a logger backend for internal SDK errors and warnings */
+  result = doca_log_backend_create_with_file_sdk(stderr, &sdk_log);
+  if (result != DOCA_SUCCESS)
+    goto sample_exit;
+  result = doca_log_backend_set_sdk_level(sdk_log, DOCA_LOG_LEVEL_WARNING);
+  if (result != DOCA_SUCCESS)
+    goto sample_exit;
 
-	DOCA_LOG_INFO("Starting the sample");
+  DOCA_LOG_INFO("Starting the sample");
 
-	result = doca_argp_init(NULL, &ctx);
-	if (result != DOCA_SUCCESS) {
-		DOCA_LOG_ERR("Failed to init ARGP resources: %s", doca_error_get_descr(result));
-		goto sample_exit;
-	}
+  result = doca_argp_init(NULL, &ctx);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to init ARGP resources: %s",
+                 doca_error_get_descr(result));
+    goto sample_exit;
+  }
 
-	struct doca_argp_param *time_param;
+  struct doca_argp_param *time_param;
 
-	result = doca_argp_param_create(&time_param);
-	if (result != DOCA_SUCCESS) {
-		 DOCA_LOG_ERR("Failed to create ARGP param: %s", doca_error_get_descr(result));
-		 return result;
-	}
-	doca_argp_param_set_short_name(time_param, "t");
-	doca_argp_param_set_long_name(time_param, "time");
-	doca_argp_param_set_description(time_param,
-	       "time to wait for packets");
-	doca_argp_param_set_callback(time_param, set_time);
-	doca_argp_param_set_type(time_param, DOCA_ARGP_TYPE_INT);
-	result = doca_argp_register_param(time_param);
-	if (result != DOCA_SUCCESS) {
-		 DOCA_LOG_ERR("Failed to register time argument: %s", doca_error_get_descr(result));
-		 return result;
-	}
+  result = doca_argp_param_create(&time_param);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to create ARGP param: %s",
+                 doca_error_get_descr(result));
+    return result;
+  }
+  doca_argp_param_set_short_name(time_param, "t");
+  doca_argp_param_set_long_name(time_param, "time");
+  doca_argp_param_set_description(time_param, "time to wait for packets");
+  doca_argp_param_set_callback(time_param, set_time);
+  doca_argp_param_set_type(time_param, DOCA_ARGP_TYPE_INT);
+  result = doca_argp_register_param(time_param);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to register time argument: %s",
+                 doca_error_get_descr(result));
+    return result;
+  }
 
+  struct doca_argp_param *stats_csv_param;
 
-	struct doca_argp_param *stats_csv_param;
+  result = doca_argp_param_create(&stats_csv_param);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to create ARGP param: %s",
+                 doca_error_get_descr(result));
+    return result;
+  }
+  doca_argp_param_set_short_name(stats_csv_param, "s");
+  doca_argp_param_set_long_name(stats_csv_param, "csv");
+  doca_argp_param_set_description(stats_csv_param, "Print statistics as csv");
+  doca_argp_param_set_callback(stats_csv_param, set_csv);
+  doca_argp_param_set_type(stats_csv_param, DOCA_ARGP_TYPE_BOOLEAN);
+  result = doca_argp_register_param(stats_csv_param);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to register csv argument: %s",
+                 doca_error_get_descr(result));
+    return result;
+  }
 
-	result = doca_argp_param_create(&stats_csv_param);
-	if (result != DOCA_SUCCESS) {
-		 DOCA_LOG_ERR("Failed to create ARGP param: %s", doca_error_get_descr(result));
-		 return result;
-	}
-	doca_argp_param_set_short_name(stats_csv_param, "s");
-	doca_argp_param_set_long_name(stats_csv_param, "csv");
-	doca_argp_param_set_description(stats_csv_param,
-	       "Print statistics as csv");
-	doca_argp_param_set_callback(stats_csv_param, set_csv);
-	doca_argp_param_set_type(stats_csv_param, DOCA_ARGP_TYPE_BOOLEAN);
-	result = doca_argp_register_param(stats_csv_param);
-	if (result != DOCA_SUCCESS) {
-		 DOCA_LOG_ERR("Failed to register csv argument: %s", doca_error_get_descr(result));
-		 return result;
-	}
+  result = register_doca_flow_switch_params();
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to register flow param: %s",
+                 doca_error_get_descr(result));
+    goto argp_cleanup;
+  }
 
+  /* Register common flow statistics parameters */
+  result = register_flow_stats_params();
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to register stats parameters: %s",
+                 doca_error_get_descr(result));
+    goto argp_cleanup;
+  }
 
-	result = register_doca_flow_switch_params();
-	if (result != DOCA_SUCCESS) {
-		DOCA_LOG_ERR("Failed to register flow param: %s", doca_error_get_descr(result));
-		goto argp_cleanup;
-	}
+  doca_argp_set_dpdk_program(flow_init_dpdk);
+  ctx.devs_ctx.default_dev_args = FLOW_SWITCH_DEV_ARGS;
 
-	/* Register common flow statistics parameters */
-	result = register_flow_stats_params();
-	if (result != DOCA_SUCCESS) {
-		DOCA_LOG_ERR("Failed to register stats parameters: %s", doca_error_get_descr(result));
-		goto argp_cleanup;
-	}
+  result = doca_argp_start(argc, argv);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to parse sample input: %s",
+                 doca_error_get_descr(result));
+    goto argp_cleanup;
+  }
 
-	doca_argp_set_dpdk_program(flow_init_dpdk);
-	ctx.devs_ctx.default_dev_args = FLOW_SWITCH_DEV_ARGS;
+  result = init_doca_flow_devs(&ctx.devs_ctx);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to init flow devices: %s",
+                 doca_error_get_descr(result));
+    goto argp_cleanup;
+  }
 
-	result = doca_argp_start(argc, argv);
-	if (result != DOCA_SUCCESS) {
-		DOCA_LOG_ERR("Failed to parse sample input: %s", doca_error_get_descr(result));
-		goto argp_cleanup;
-	}
+  /* update queues and ports */
+  result = dpdk_queues_and_ports_init(&dpdk_config);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to update ports and queues");
+    goto dpdk_cleanup;
+  }
 
-	result = init_doca_flow_devs(&ctx.devs_ctx);
-	if (result != DOCA_SUCCESS) {
-		DOCA_LOG_ERR("Failed to init flow devices: %s", doca_error_get_descr(result));
-		goto argp_cleanup;
-	}
+  /* run sample */
+  result = flow_drop(dpdk_config.port_config.nb_queues,
+                     dpdk_config.port_config.nb_ports, &ctx);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("flow_drop() encountered an error: %s",
+                 doca_error_get_descr(result));
+    goto dpdk_ports_queues_cleanup;
+  }
 
-	/* update queues and ports */
-	result = dpdk_queues_and_ports_init(&dpdk_config);
-	if (result != DOCA_SUCCESS) {
-		DOCA_LOG_ERR("Failed to update ports and queues");
-		goto dpdk_cleanup;
-	}
-
-	/* run sample */
-	result = flow_drop(dpdk_config.port_config.nb_queues, dpdk_config.port_config.nb_ports, &ctx);
-	if (result != DOCA_SUCCESS) {
-		DOCA_LOG_ERR("flow_drop() encountered an error: %s", doca_error_get_descr(result));
-		goto dpdk_ports_queues_cleanup;
-	}
-
-	exit_status = EXIT_SUCCESS;
+  exit_status = EXIT_SUCCESS;
 
 dpdk_ports_queues_cleanup:
-	dpdk_queues_and_ports_fini(&dpdk_config);
+  dpdk_queues_and_ports_fini(&dpdk_config);
 dpdk_cleanup:
-	dpdk_fini();
+  dpdk_fini();
 argp_cleanup:
-	doca_argp_destroy();
+  doca_argp_destroy();
 sample_exit:
-	destroy_doca_flow_devs(&ctx.devs_ctx);
-	if (exit_status == EXIT_SUCCESS)
-		DOCA_LOG_INFO("Sample finished successfully");
-	else
-		DOCA_LOG_INFO("Sample finished with errors");
-	return exit_status;
+  destroy_doca_flow_devs(&ctx.devs_ctx);
+  if (exit_status == EXIT_SUCCESS)
+    DOCA_LOG_INFO("Sample finished successfully");
+  else
+    DOCA_LOG_INFO("Sample finished with errors");
+  return exit_status;
 }
