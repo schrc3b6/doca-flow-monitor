@@ -48,7 +48,7 @@ DOCA_LOG_REGISTER(FLOW_DROP);
   X(ACK_RESET)                                                                 \
   X(RESET)                                                                     \
   X(ACK_FIN)                                                                   \
- X(UNSPECIFIED)
+  X(UNSPECIFIED)
 
 // 2. Generate the enum automatically
 #define X(name) name,
@@ -106,7 +106,7 @@ static doca_error_t create_root_pipe(struct doca_flow_port *port,
 
   actions_arr[0] = &actions;
 
-  monitor.counter_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
+  // monitor.counter_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
 
   result = doca_flow_pipe_cfg_create(&pipe_cfg, port);
   if (result != DOCA_SUCCESS) {
@@ -157,7 +157,7 @@ static doca_error_t create_root_pipe(struct doca_flow_port *port,
   //   goto destroy_pipe_cfg;
   // }
   fwd.type = DOCA_FLOW_FWD_PIPE;
-  fwd_miss.next_pipe = next_pipe;
+  fwd.next_pipe = next_pipe;
 
   fwd_miss.type = DOCA_FLOW_FWD_PIPE;
   fwd_miss.next_pipe = next_miss_pipe;
@@ -203,8 +203,8 @@ static doca_error_t create_monitor_pipe(struct doca_flow_port *port,
    * on L3 header type being IP4. This part is done on previous pipe, a
    * classifier.
    */
-  // match.outer.l3_type = DOCA_FLOW_L3_TYPE_IP4;
-  // match.outer.ip4.total_len = 0xffff;
+  match.outer.l3_type = DOCA_FLOW_L3_TYPE_IP4;
+  match.outer.ip4.total_len = 0xffff;
 
   /*
    * DOCA_FLOW_L4_TYPE_EXT_TCP is a selector of underlying struct, pipe won't
@@ -308,6 +308,8 @@ static doca_error_t create_fallback_pipe(struct doca_flow_port *port,
 
   // actions_arr[0] = &actions;
 
+  monitor.counter_type = DOCA_FLOW_RESOURCE_TYPE_NON_SHARED;
+
   result = doca_flow_pipe_cfg_create(&pipe_cfg, port);
   if (result != DOCA_SUCCESS) {
     DOCA_LOG_ERR("Failed to create doca_flow_pipe_cfg: %s",
@@ -334,6 +336,12 @@ static doca_error_t create_fallback_pipe(struct doca_flow_port *port,
   result = doca_flow_pipe_cfg_set_label(pipe_cfg, label);
   if (result != DOCA_SUCCESS) {
     DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg label: %s",
+                 doca_error_get_descr(result));
+    goto destroy_pipe_cfg;
+  }
+  result = doca_flow_pipe_cfg_set_monitor(pipe_cfg, &monitor);
+  if (result != DOCA_SUCCESS) {
+    DOCA_LOG_ERR("Failed to set doca_flow_pipe_cfg monitor: %s",
                  doca_error_get_descr(result));
     goto destroy_pipe_cfg;
   }
@@ -375,6 +383,8 @@ static doca_error_t create_monitor_egress_pipe(struct doca_flow_port *port,
   // match.outer.ip4.src_ip = 0xffffffff;
   // match.outer.ip4.dst_ip = 0xffffffff;
   // match.outer.ip4.total_len = 0xffff;
+  match.outer.l3_type = DOCA_FLOW_L3_TYPE_IP4;
+  match.outer.ip4.total_len = 0xffff;
   /*
    * DOCA_FLOW_L4_TYPE_EXT_TCP is a selector of underlying struct, pipe won't
    * match on L4 header type being TCP. This part is done on previous pipe, a
@@ -541,21 +551,28 @@ add_monitor_pipe_entry(struct doca_flow_pipe *pipe,
     // match.outer.ip4.dst_ip = BE_IPV4_ADDR(10, 4, 0, 2);
     // match.outer.tcp.l4_port.dst_port = DOCA_HTOBE16(80);
     match.outer.tcp.flags = 0x02;
+    match.outer.ip4.total_len = DOCA_HTOBE16(40);
     break;
   case SYN_ACKS:
     // match.outer.ip4.src_ip = BE_IPV4_ADDR(10, 4, 0, 2);
     // match.outer.tcp.l4_port.src_port = DOCA_HTOBE16(80);
     match.outer.tcp.flags = 0x12;
+    match.outer.ip4.total_len = DOCA_HTOBE16(44);
     break;
   case ACK:
     // match.outer.ip4.dst_ip = BE_IPV4_ADDR(10, 4, 0, 2);
     // match.outer.tcp.l4_port.dst_port = DOCA_HTOBE16(80);
+    if (ip_filter)
+      match.outer.ip4.total_len = DOCA_HTOBE16(74);
+    else
+      match.outer.ip4.total_len = DOCA_HTOBE16(40);
     match.outer.tcp.flags = 0x10;
     break;
   case ACK_PUSH:
     // match.outer.ip4.src_ip = BE_IPV4_ADDR(10, 4, 0, 2);
     // match.outer.tcp.l4_port.src_port = DOCA_HTOBE16(80);
     match.outer.tcp.flags = 0x18;
+    match.outer.ip4.total_len = DOCA_HTOBE16(278);
     // match.outer.ip4.total_len = DOCA_HTOBE16(366);
     break;
   case ACK_RESET:
@@ -563,6 +580,7 @@ add_monitor_pipe_entry(struct doca_flow_pipe *pipe,
     break;
   case RESET:
     match.outer.tcp.flags = 0x04;
+    match.outer.ip4.total_len = DOCA_HTOBE16(40);
     break;
   case ACK_FIN:
   default:
@@ -769,7 +787,7 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
    * - 1 entry for drop pipe
    * - 1 entry for port forwarding pipe
    */
-  const int nb_entries = PIPE_ENTRY_COUNT*NUM_PIPES;
+  const int nb_entries = PIPE_ENTRY_COUNT*NUM_PIPES+1;
   struct doca_flow_pipe_entry *entry[NUM_PIPES][PIPE_ENTRY_COUNT];
   struct doca_flow_pipe_entry *root_pipe_entry;
   struct entries_status status;
@@ -815,7 +833,7 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
     return result;
   }
 
-  result = add_fallback_pipe_entry(egress_pipe_fallback,&status,&entry[0][PIPE_ENTRY_COUNT-1]);
+  result = add_fallback_pipe_entry(egress_pipe_fallback,&status,&entry[1][PIPE_ENTRY_COUNT-1]);
   if (result != DOCA_SUCCESS) {
     DOCA_LOG_ERR("Failed to add port forwarding pipe: %s",
                  doca_error_get_descr(result));
@@ -833,7 +851,7 @@ doca_error_t flow_drop(int nb_queues, int nb_ports,
     return result;
   }
 
-  result = add_fallback_pipe_entry(ingress_pipe_fallback,&status,&entry[1][PIPE_ENTRY_COUNT-1]);
+  result = add_fallback_pipe_entry(ingress_pipe_fallback,&status,&entry[0][PIPE_ENTRY_COUNT-1]);
   if (result != DOCA_SUCCESS) {
     DOCA_LOG_ERR("Failed to add port forwarding pipe: %s",
                  doca_error_get_descr(result));
